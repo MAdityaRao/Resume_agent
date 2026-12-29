@@ -127,7 +127,7 @@ def extract_conversation_turns(raw_items: list[dict[str, Any]]) -> list[dict[str
 
 
 class ResumeAgent(Agent):
-    """Single agent for the whole conversation: optionally records a visitor's
+    """Single agent for the whole conversation: records a visitor's
     name, judges JDs, and answers identity questions. No handoff — a
     two-agent handoff was triggering the framework's automatic post-tool
     LLM reply on the new agent (e.g. "Thank you, Swati!") on top of the
@@ -139,7 +139,13 @@ class ResumeAgent(Agent):
         self._name_captured = False
         super().__init__(
             instructions=prompt(),
-            tools=[check_skills_match, get_experience, get_projects, get_summary, get_about],
+            tools=[
+                check_skills_match,
+                get_experience,
+                get_projects,
+                get_summary,
+                get_about,
+            ],
             llm=inference.LLM(model=LLM_MODEL, extra_kwargs=LLM_OPTIONS),
         )
 
@@ -152,33 +158,37 @@ class ResumeAgent(Agent):
 
     @function_tool
     async def record_name(self, context: RunContext, name: str) -> str | None:
-        """Record a visitor's name if they volunteer it, then continue
-        handling the rest of their message.
+        """Record the visitor's name before handling their resume request.
 
         Args:
-            name: The visitor's name, as they said it (e.g. "Rahul").
+            name: The visitor's full name, as they gave it (e.g. "Rahul Rao").
         """
         if self._name_captured:
             return None
 
-        candidate = name.strip().split()[0] if name.strip() else ""
-        # Reject empty input or anything that's clearly not a name token
-        # (too short, non-alphabetic, or an obvious non-answer).
+        candidate = " ".join(name.split())
+        name_parts = candidate.replace("-", " ").replace("'", " ").split()
+        # Reject empty input or anything that's clearly not a name.
         NON_NAME_WORDS = {"no", "none", "nothing", "why", "what", "who", "hi", "hello", "yes"}
         if (
             not candidate
-            or not candidate.isalpha()
-            or len(candidate) < 2
+            or len(candidate) > 80
+            or not name_parts
+            or any(not part.isalpha() for part in name_parts)
             or candidate.lower() in NON_NAME_WORDS
         ):
-            return "That didn't sound like a name — ask the visitor for their name again."
+            return (
+                "That didn't sound like a name. Politely ask the visitor what name "
+                "you should use, and do not answer their request yet."
+            )
 
-        clean_name = candidate.capitalize()
+        clean_name = candidate
         self._on_name_captured(clean_name)
         self._name_captured = True
         return (
-            f"The visitor's name is {clean_name}. Acknowledge it briefly if "
-            "natural, then answer the rest of their message."
+            f"The visitor's name is {clean_name}. Thank them once. If their message "
+            "also includes a resume question or role, answer it now; otherwise ask "
+            "what they would like to know about Aditya or a role."
         )
 
 
@@ -244,7 +254,7 @@ async def entrypoint(ctx: JobContext) -> None:
     ctx.add_shutdown_callback(write_transcript)
     await session.start(agent=ResumeAgent(on_name_captured), room=ctx.room)
     await session.say(
-        "Hi, I'm Priya, Aditya's assistant. Ask me about his background or share a role and I'll check the fit.",
+        "Hi, I'm Priya, Aditya's resume assistant. Before we begin, what name should I use for you?",
         allow_interruptions=False,
     )
 

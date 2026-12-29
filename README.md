@@ -11,6 +11,7 @@ The assistant handles spoken questions and pasted job descriptions, gives an evi
 - **Real-Time Voice Interaction**: LiveKit Agents with Sarvam speech recognition and speech synthesis
 - **Resume-Based Intelligence**: Answers strictly based on your resume content
 - **Job Fit Analysis**: Checks role requirements against resume evidence
+- **Name-First Greeting**: Collects the visitor's name before handling resume questions and stores it with the session transcript
 - **Context-Aware Follow-Ups**: Does not ask visitors to resubmit a JD they already shared
 - **Pause-Aware Turns**: Dynamic endpointing allows pauses and delayed final transcripts
 - **Concise Responses**: Gives short, relevant answers without repeated calls to action
@@ -78,8 +79,9 @@ uv run src/agent.py dev
 
 The agent will:
 1. Connect to your LiveKit room
-2. Greet the participant and invite a resume or role-fit question
-3. Answer from resume evidence and use conversation context for follow-ups
+2. Ask the participant what name to use
+3. Store the captured name with the session transcript and answer resume or role-fit questions
+4. Use conversation context for follow-ups
 
 Share a job description in the conversation; no special data-channel message format is required.
 
@@ -122,8 +124,9 @@ resume_agent/
 The AI follows strict rules:
 - Uses structured resume evidence for factual claims
 - Checks role skills in one batched tool call
-- Keeps responses concise and conversational
-- Does not require a name or a complete JD before helping
+- Requires and records the visitor's name before answering resume questions
+- Keeps spoken responses concise, natural, and easy to understand
+- Does not require a complete JD before helping
 - Reuses role details from earlier turns
 
 ## Configuration
