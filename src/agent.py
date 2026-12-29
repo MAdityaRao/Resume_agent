@@ -25,8 +25,8 @@ from persona import check_skills_match, get_experience, get_projects, get_about,
 load_dotenv()
 logger = logging.getLogger("resume-agent")
 logger.setLevel(logging.INFO)
-LLM_MODEL = "google/gemma-4-31b-it"
-LLM_OPTIONS = {"temperature": 0.2, "max_completion_tokens": 256}
+LLM_MODEL = "openai/gpt-5.4-mini"
+LLM_OPTIONS = {"reasoning_effort": "low", "max_completion_tokens": 256}
 
 # postgresql://user:password@host/dbname?sslmode=require
 NEON_DATABASE_URL = os.getenv("NEON_DATABASE_URL")

@@ -1,192 +1,192 @@
-# Resume AI Voice Agent
+# Resume Voice Agent
 
-A real-time voice assistant built with LiveKit Agents. It answers questions about Aditya's resume and assesses roles against his documented skills and experience.
+A real-time voice assistant that introduces Aditya's background, answers questions using structured resume evidence, and compares role requirements with his documented skills. It runs on [LiveKit Agents](https://docs.livekit.io/agents/) and saves visitor names and conversation transcripts to PostgreSQL when a session shuts down gracefully.
 
-## Overview
+## What it does
 
-The assistant handles spoken questions and pasted job descriptions, gives an evidence-based fit summary, and uses the same conversation context for follow-up questions.
+- Greets each visitor and asks what name to use before handling resume questions.
+- Answers questions about Aditya's background, experience, education, skills, and projects.
+- Checks role or job-description requirements against structured resume evidence.
+- Keeps the role and conversation context for follow-up questions.
+- Uses Sarvam for speech recognition and speech generation, Silero for voice activity detection, and OpenAI GPT-5.4 mini through LiveKit Inference.
+- Saves the visitor name and user/assistant turns to PostgreSQL at graceful session shutdown.
 
-## Features
+## Architecture
 
-- **Real-Time Voice Interaction**: LiveKit Agents with Sarvam speech recognition and speech synthesis
-- **Resume-Based Intelligence**: Answers strictly based on your resume content
-- **Job Fit Analysis**: Checks role requirements against resume evidence
-- **Name-First Greeting**: Collects the visitor's name before handling resume questions and stores it with the session transcript
-- **Context-Aware Follow-Ups**: Does not ask visitors to resubmit a JD they already shared
-- **Pause-Aware Turns**: Dynamic endpointing allows pauses and delayed final transcripts
-- **Concise Responses**: Gives short, relevant answers without repeated calls to action
+```mermaid
+flowchart LR
+    Visitor[Visitor microphone] <-->|WebRTC audio| Room[LiveKit room]
 
-## Tech Stack
+    subgraph Worker[LiveKit voice-agent worker]
+        VAD[Silero VAD]
+        STT[Sarvam Saaras v3]
+        Agent[LiveKit AgentSession]
+        LLM[LiveKit Inference<br/>OpenAI GPT-5.4 mini]
+        Tools[Resume tools<br/>skills, experience, projects, summary]
+        TTS[Sarvam Bulbul v3<br/>voice: ishita]
 
-- **Voice Framework**: LiveKit Agents (Python)
-- **Speech-to-Text**: Sarvam Saaras v3
-- **LLM**: LiveKit Inference Gemma 4 31B
-- **Text-to-Speech**: Sarvam Bulbul v3
-- **Voice Activity Detection**: Silero VAD
-- **Noise Cancellation**: LiveKit BVC
-- **Language**: Python 3.10+
+        VAD --> STT --> Agent
+        Agent <--> LLM
+        Agent <--> Tools
+        Agent --> TTS
+    end
 
-## Prerequisites
+    Room <--> Worker
+    Tools --> ResumeData[src/resume_data.py]
+    Agent -->|graceful shutdown| Transcript[Transcript writer]
+    Transcript -->|asyncpg| Postgres[(PostgreSQL / Neon)]
+```
 
-- Python 3.11+
-- LiveKit Cloud account (or self-hosted LiveKit server)
-- Sarvam API key
-- PostgreSQL connection URL for transcript persistence
+### Conversation lifecycle
 
-## Installation
+1. The worker connects to a LiveKit room and starts a voice session.
+2. The assistant asks for the visitor's name. After it is captured, the assistant continues with any question included in that response or asks what the visitor wants to know.
+3. Resume questions are answered using the corresponding resume tools. Role requirements are checked together and the fit assessment is grounded in the tool results.
+4. On graceful shutdown, the worker extracts user and assistant messages from session history and inserts the transcript and visitor name into PostgreSQL.
 
-1. **Clone the repository**
-   ```bash
-   git clone <your-repo-url>
-   cd resume_agent
-   ```
+Transcript persistence happens on graceful shutdown, not immediately when the name is spoken. If the database is unavailable, the agent logs the save failure; voice conversations can still run.
 
-2. **Install dependencies using uv (recommended)**
-   ```bash
-   pip install uv
-   uv sync
-   ```
+## Components
 
-   Or using pip:
-   ```bash
-   pip install -e .
-   ```
+| Component | Configuration | Responsibility |
+| --- | --- | --- |
+| Voice framework | LiveKit Agents | Connects to the room and manages the audio conversation |
+| Speech-to-text | Sarvam `saaras:v3` | Converts visitor audio to text |
+| Language model | LiveKit Inference `openai/gpt-5.4-mini` | Follows the persona instructions and calls resume tools |
+| Text-to-speech | Sarvam `bulbul:v3`, speaker `ishita` | Speaks assistant responses |
+| Voice activity detection | Silero VAD | Detects speech activity; dynamic endpointing allows pauses |
+| Resume knowledge | `src/resume_data.py` and tools in `src/persona.py` | Supplies verified facts for answers and role-fit checks |
+| Transcript storage | PostgreSQL via `asyncpg` | Stores the visitor name and completed conversation |
 
-3. **Set up environment variables**
-   
-   Create a `.env` file in the project root:
-   ```env
-   LIVEKIT_URL=<your-livekit-url>
-   LIVEKIT_API_KEY=<your-api-key>
-   LIVEKIT_API_SECRET=<your-api-secret>
-   SARVAM_API_KEY=<your-sarvam-key>
-   NEON_DATABASE_URL=<your-postgresql-url>
-   ```
+The agent uses LiveKit credentials for LiveKit Inference; it does not require an `OPENAI_API_KEY`. GPT-5 models do not support the `temperature` option, so the configuration uses low reasoning effort instead. See [LiveKit's OpenAI model documentation](https://docs.livekit.io/agents/models/llm/openai/).
 
-4. **Add your resume**
-   
-   Resume content and skill evidence are maintained in `src/resume_data.py`.
+## Requirements
 
-## Usage
+- Python 3.11 or newer
+- [uv](https://docs.astral.sh/uv/)
+- A LiveKit Cloud project or compatible LiveKit server
+- A Sarvam API key
+- PostgreSQL (optional for running the voice conversation, required for transcript persistence)
+- Docker for container builds, or the LiveKit CLI for LiveKit Cloud deployment
 
-### Local Development
+## Setup
 
-Run the agent locally:
+### 1. Install dependencies
+
+From the repository root:
+
+```bash
+uv sync --locked
+```
+
+### 2. Configure environment variables
+
+Create a `.env` file in the repository root. Do not commit it.
+
+```dotenv
+LIVEKIT_URL=wss://your-project.livekit.cloud
+LIVEKIT_API_KEY=your-livekit-api-key
+LIVEKIT_API_SECRET=your-livekit-api-secret
+SARVAM_API_KEY=your-sarvam-api-key
+NEON_DATABASE_URL=postgresql://user:password@host/database?sslmode=require
+```
+
+`LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` are used by the LiveKit worker. `SARVAM_API_KEY` is used by Sarvam speech services. `NEON_DATABASE_URL` is used for transcript storage. The database setting can be omitted for a conversation-only run, but transcript writes will fail and be logged.
+
+### 3. Prepare the transcript table
+
+Create the table in the PostgreSQL database before enabling transcript persistence:
+
+```sql
+CREATE TABLE IF NOT EXISTS resume_agent_logs (
+    session_id UUID PRIMARY KEY,
+    visitor_name TEXT,
+    conversation JSONB NOT NULL DEFAULT '[]'::jsonb
+);
+```
+
+The application inserts one row per session at shutdown. Each `conversation` item contains a `role`, `content`, and `interrupted` flag. System prompts and internal handoff/configuration events are excluded.
+
+### 4. Start locally
 
 ```bash
 uv run src/agent.py dev
 ```
 
-The agent will:
-1. Connect to your LiveKit room
-2. Ask the participant what name to use
-3. Store the captured name with the session transcript and answer resume or role-fit questions
-4. Use conversation context for follow-ups
+The worker uses the LiveKit credentials from `.env`. Connect a participant to the configured LiveKit project/room to test the voice interaction.
 
-Share a job description in the conversation; no special data-channel message format is required.
+## Deployment
 
-### Production Deployment
+### LiveKit Cloud
 
-The project includes a Dockerfile for containerized deployment:
+The repository includes a `livekit.toml` configuration. Confirm its project and agent identifiers point to the intended LiveKit Cloud project. Configure the runtime secrets in LiveKit Cloud, including `SARVAM_API_KEY` and `NEON_DATABASE_URL`, then deploy from the repository root with the [LiveKit CLI](https://docs.livekit.io/deploy/agents/managing-deployments/):
+
+```bash
+lk agent deploy
+```
+
+The registered agent name is `Aditya_Agent`; any dispatch configuration must use that exact name.
+
+### Docker
+
+Build and run the included production image:
 
 ```bash
 docker build -t resume-agent .
-docker run -e LIVEKIT_URL=<url> -e LIVEKIT_API_KEY=<key> resume-agent
+docker run --rm --env-file .env resume-agent
 ```
 
-Or deploy directly to LiveKit Cloud using the provided `livekit.toml` configuration.
+The container starts the worker with `src/agent.py start`. Pass secrets at runtime; do not bake `.env` into the image.
 
-## Project Structure
+## Project layout
 
-```
-resume_agent/
+```text
+.
 ├── src/
-│   ├── agent.py          # LiveKit worker and conversation flow
-│   ├── persona.py        # Agent tools and instructions
-│   └── resume_data.py    # Structured resume facts
-├── pyproject.toml        # Python dependencies
-├── uv.lock              # Locked dependencies
-├── livekit.toml         # LiveKit configuration
-├── Dockerfile           # Container configuration
-├── .env                 # Environment variables (create this)
-└── README.md            # This file
+│   ├── agent.py          # LiveKit worker, voice session, and transcript persistence
+│   ├── persona.py        # Conversation instructions and resume/role-fit tools
+│   ├── resume_data.py    # Structured resume facts and skill evidence
+│   └── resume.txt        # Resume source material
+├── .github/
+│   └── workflows/
+│       └── keep-warm.yml # Scheduled LiveKit agent warm-up dispatch
+├── Dockerfile            # Production container build
+├── livekit.toml          # LiveKit Cloud project/agent configuration
+├── pyproject.toml        # Dependencies and Python version
+└── uv.lock               # Locked dependency versions
 ```
 
-## How It Works
+## Updating resume information
 
-1. **Initialization**: Loads structured resume facts and warms voice activity detection
-2. **Connection**: Connects to the LiveKit room and starts Sarvam speech services
-3. **Conversation**: Answers resume questions or assesses a role from the conversation
-4. **Follow-Ups**: Keeps the shared JD in context instead of requesting it again
+Edit `src/resume_data.py` to update contact details, summary, skills, experience, projects, or education. The assistant only uses facts returned by the tools in `src/persona.py`; keep skill aliases and evidence lines in sync when changing skill data.
 
-## Agent Instructions
+Edit the `prompt()` function in `src/persona.py` to adjust the conversation flow or speaking style. Model ID and inference parameters are configured near the top of `src/agent.py`.
 
-The AI follows strict rules:
-- Uses structured resume evidence for factual claims
-- Checks role skills in one batched tool call
-- Requires and records the visitor's name before answering resume questions
-- Keeps spoken responses concise, natural, and easy to understand
-- Does not require a complete JD before helping
-- Reuses role details from earlier turns
+## Development checks
 
-## Configuration
-
-### Voice Models
-
-Default configuration (in `src/agent.py`):
-- **STT**: `saaras:v3` (Sarvam)
-- **LLM**: `google/gemma-4-31b-it` (LiveKit Inference)
-- **TTS**: `bulbul:v3` (Sarvam)
-- **VAD**: Silero
-
-## Development
-
-### Running Tests
+Parse the Python source for syntax errors:
 
 ```bash
-pytest
+uv run python -m compileall -q src
 ```
 
-### Code Formatting
-
-The project uses Ruff for linting and formatting:
-
-```bash
-ruff check .
-ruff format .
-```
+No automated test suite is currently included in this repository.
 
 ## Troubleshooting
 
-**Resume information is inaccurate**
-- Review the structured content in `src/resume_data.py`
+| Symptom | Check |
+| --- | --- |
+| Worker cannot connect | Verify `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` |
+| No speech recognition or synthesis | Verify `SARVAM_API_KEY` and the Sarvam account's access to the configured models |
+| Transcript is not saved | Verify `NEON_DATABASE_URL`, network access, and that `resume_agent_logs` exists with the documented columns |
+| Agent is not dispatched | Confirm dispatch uses the registered name `Aditya_Agent` and the correct LiveKit project |
+| Resume answer is inaccurate | Check the structured evidence and corresponding tool in `src/resume_data.py` and `src/persona.py` |
 
-**Connection issues**
-- Verify `.env` contains the required LiveKit and Sarvam credentials
-- Check network connectivity to LiveKit server
+## References
 
-**Audio quality issues**
-- Ensure stable internet connection
-- Check microphone permissions
-- Verify noise cancellation settings
-
-## License
-
-This project is available for personal and commercial use.
-
-## Author
-
-**Aditya**  
-Full Stack Developer & AI Engineer  
-- Portfolio: https://madityarao.github.io/Resume_web/
-- GitHub: [@MAdityaRao](https://github.com/MAdityaRao)
-- Email: madityara5@gmail.com
-
-## Acknowledgments
-
-- Built with [LiveKit Agents](https://docs.livekit.io/agents)
-- Powered by LiveKit Inference and Sarvam
-
----
-
-**Live Demo**: Try the agent at https://madityarao.github.io/Resume/
+- [LiveKit Agents documentation](https://docs.livekit.io/agents/)
+- [LiveKit agent deployment](https://docs.livekit.io/deploy/agents/managing-deployments/)
+- [LiveKit OpenAI models](https://docs.livekit.io/agents/models/llm/openai/)
+- [Sarvam documentation](https://docs.sarvam.ai/)
+- [Aditya's portfolio](https://madityarao.github.io/Resume_web/)
+- [GitHub profile](https://github.com/MAdityaRao)
