@@ -20,11 +20,13 @@ from livekit.agents import (
     cli,
 )
 from livekit.plugins import silero, sarvam
-from persona import check_skill_match, get_experience, get_projects, get_about, prompt,get_summary
+from persona import check_skills_match, get_experience, get_projects, get_about, prompt, get_summary
 
 load_dotenv()
 logger = logging.getLogger("resume-agent")
 logger.setLevel(logging.INFO)
+LLM_MODEL = "google/gemma-4-31b-it"
+LLM_OPTIONS = {"temperature": 0.2, "max_completion_tokens": 256}
 
 # postgresql://user:password@host/dbname?sslmode=require
 NEON_DATABASE_URL = os.getenv("NEON_DATABASE_URL")
@@ -125,8 +127,8 @@ def extract_conversation_turns(raw_items: list[dict[str, Any]]) -> list[dict[str
 
 
 class ResumeAgent(Agent):
-    """Single agent for the whole conversation: collects the visitor's name
-    first, then judges JDs / answers identity questions. No handoff — a
+    """Single agent for the whole conversation: optionally records a visitor's
+    name, judges JDs, and answers identity questions. No handoff — a
     two-agent handoff was triggering the framework's automatic post-tool
     LLM reply on the new agent (e.g. "Thank you, Swati!") on top of the
     greeting we already spoke manually, producing a contradictory double
@@ -137,7 +139,8 @@ class ResumeAgent(Agent):
         self._name_captured = False
         super().__init__(
             instructions=prompt(),
-            tools=[check_skill_match, get_experience, get_projects, get_summary, get_about],
+            tools=[check_skills_match, get_experience, get_projects, get_summary, get_about],
+            llm=inference.LLM(model=LLM_MODEL, extra_kwargs=LLM_OPTIONS),
         )
 
     async def on_enter(self) -> None:
@@ -149,15 +152,13 @@ class ResumeAgent(Agent):
 
     @function_tool
     async def record_name(self, context: RunContext, name: str) -> str | None:
-        """Call this as soon as the visitor states their name, before
-        anything else — before judging a JD or answering a question, even
-        if their first message also contains one of those.
+        """Record a visitor's name if they volunteer it, then continue
+        handling the rest of their message.
 
         Args:
             name: The visitor's name, as they said it (e.g. "Rahul").
         """
         if self._name_captured:
-            # Already recorded once this session — don't re-greet.
             return None
 
         candidate = name.strip().split()[0] if name.strip() else ""
@@ -175,13 +176,10 @@ class ResumeAgent(Agent):
         clean_name = candidate.capitalize()
         self._on_name_captured(clean_name)
         self._name_captured = True
-        greeting = f"Hey {clean_name}! Ask me about Aditya, or paste a job description."
-        # Speak the exact greeting ourselves so the LLM can't paraphrase a
-        # different line, then return None so no automatic LLM reply is
-        # generated on top of it (a non-empty/non-None return would still
-        # get fed back to the LLM and produce a second, redundant reply).
-        await context.session.say(greeting, allow_interruptions=False)
-        return None
+        return (
+            f"The visitor's name is {clean_name}. Acknowledge it briefly if "
+            "natural, then answer the rest of their message."
+        )
 
 
 server = AgentServer()
@@ -206,7 +204,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     session = AgentSession(
         stt=sarvam.STT(model="saaras:v3"),
-        llm=inference.LLM(model="openai/gpt-4o-mini"),
+        llm=inference.LLM(model=LLM_MODEL, extra_kwargs=LLM_OPTIONS),
         tts=sarvam.TTS(
             api_key=os.getenv("SARVAM_API_KEY"),
             model="bulbul:v3",
@@ -215,16 +213,16 @@ async def entrypoint(ctx: JobContext) -> None:
         vad=ctx.proc.userdata["vad"],
         turn_handling=TurnHandlingOptions(
             endpointing={
-                "mode": "dynamic",  # adapts to the visitor's actual pause patterns
-                "min_delay": 0.5,   # trims idle wait before the turn is considered done
-                "max_delay": 3.0,   # caps worst-case wait on long pauses
+                # Allow time for delayed Sarvam transcripts and natural pauses.
+                "mode": "dynamic",
+                "min_delay": 1.2,
+                "max_delay": 4.0,
+                "alpha": 0.7,
             },
         ),
     )
 
     captured_name: dict[str, str | None] = {"value": None}
-    is_console = ctx.room.name == "console"
-
     def on_name_captured(name: str) -> None:
         captured_name["value"] = name
 
@@ -246,9 +244,9 @@ async def entrypoint(ctx: JobContext) -> None:
     ctx.add_shutdown_callback(write_transcript)
     await session.start(agent=ResumeAgent(on_name_captured), room=ctx.room)
     await session.say(
-            "Hi, I'm Priya, Aditya's assistant. Please tell me your name.",
-            allow_interruptions=False,
-        )
+        "Hi, I'm Priya, Aditya's assistant. Ask me about his background or share a role and I'll check the fit.",
+        allow_interruptions=False,
+    )
 
 
 if __name__ == "__main__":

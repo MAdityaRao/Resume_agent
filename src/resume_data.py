@@ -19,8 +19,7 @@ ABOUT_FIXED_REPLY = (
     "Aditya's a second-year B.Sc Data Analytics student who's already shipping "
     "production AI systems — LLM-powered voice agents handling live inbound calls, "
     "plus automated data pipelines on AWS. He works across the full stack: audio "
-    "pipelines, LLM reasoning, database design, and cloud deployment. Want me to "
-    "check a job description against his skills?"
+    "pipelines, LLM reasoning, database design, and cloud deployment."
 )
 
 SUMMARY = (

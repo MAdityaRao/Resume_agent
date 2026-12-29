@@ -1,36 +1,36 @@
 # Resume AI Voice Agent
 
-A real-time AI voice interviewer built with LiveKit Agents that conducts professional technical interviews based on your resume and job descriptions.
+A real-time voice assistant built with LiveKit Agents. It answers questions about Aditya's resume and assesses roles against his documented skills and experience.
 
 ## Overview
 
-This voice AI agent acts as an intelligent interviewer, analyzing your resume against job descriptions and conducting realistic interview sessions. It maintains professional dialogue with sub-500ms latency and provides focused, concise responses.
+The assistant handles spoken questions and pasted job descriptions, gives an evidence-based fit summary, and uses the same conversation context for follow-up questions.
 
 ## Features
 
-- **Real-Time Voice Interaction**: Sub-500ms latency using LiveKit's voice infrastructure
+- **Real-Time Voice Interaction**: LiveKit Agents with Sarvam speech recognition and speech synthesis
 - **Resume-Based Intelligence**: Answers strictly based on your resume content
-- **Job Description Analysis**: Accepts JD input via data channel for targeted interview prep
-- **Professional Tone**: Maintains business-appropriate, concise responses (30-45 words)
-- **Noise Cancellation**: Enhanced audio quality with BVC noise cancellation
-- **Preemptive Generation**: Faster response times with preemptive LLM generation
+- **Job Fit Analysis**: Checks role requirements against resume evidence
+- **Context-Aware Follow-Ups**: Does not ask visitors to resubmit a JD they already shared
+- **Pause-Aware Turns**: Dynamic endpointing allows pauses and delayed final transcripts
+- **Concise Responses**: Gives short, relevant answers without repeated calls to action
 
 ## Tech Stack
 
 - **Voice Framework**: LiveKit Agents (Python)
-- **Speech-to-Text**: Cartesia Ink Whisper
-- **LLM**: OpenAI GPT-4o-mini
-- **Text-to-Speech**: Cartesia Sonic Turbo
+- **Speech-to-Text**: Sarvam Saaras v3
+- **LLM**: LiveKit Inference Gemma 4 31B
+- **Text-to-Speech**: Sarvam Bulbul v3
 - **Voice Activity Detection**: Silero VAD
 - **Noise Cancellation**: LiveKit BVC
 - **Language**: Python 3.10+
 
 ## Prerequisites
 
-- Python 3.10 - 3.13
+- Python 3.11+
 - LiveKit Cloud account (or self-hosted LiveKit server)
-- OpenAI API key
-- Cartesia API key
+- Sarvam API key
+- PostgreSQL connection URL for transcript persistence
 
 ## Installation
 
@@ -53,18 +53,18 @@ This voice AI agent acts as an intelligent interviewer, analyzing your resume ag
 
 3. **Set up environment variables**
    
-   Create a `.env.local` file in the project root:
+   Create a `.env` file in the project root:
    ```env
    LIVEKIT_URL=<your-livekit-url>
    LIVEKIT_API_KEY=<your-api-key>
    LIVEKIT_API_SECRET=<your-api-secret>
-   OPENAI_API_KEY=<your-openai-key>
-   CARTESIA_API_KEY=<your-cartesia-key>
+   SARVAM_API_KEY=<your-sarvam-key>
+   NEON_DATABASE_URL=<your-postgresql-url>
    ```
 
 4. **Add your resume**
    
-   Place your resume content in `resume.txt` at the project root. The agent will load this file on startup.
+   Resume content and skill evidence are maintained in `src/resume_data.py`.
 
 ## Usage
 
@@ -73,31 +73,15 @@ This voice AI agent acts as an intelligent interviewer, analyzing your resume ag
 Run the agent locally:
 
 ```bash
-python agent.py dev
+uv run src/agent.py dev
 ```
 
 The agent will:
 1. Connect to your LiveKit room
-2. Wait for a participant to join
-3. Greet the participant and request job description
-4. Conduct interview based on your resume and JD
+2. Greet the participant and invite a resume or role-fit question
+3. Answer from resume evidence and use conversation context for follow-ups
 
-### Sending Job Descriptions
-
-Job descriptions can be sent to the agent via the data channel:
-
-```javascript
-// From your web client
-const encoder = new TextEncoder();
-const data = encoder.encode(JSON.stringify({
-  type: "job_description",
-  content: "Your job description text here..."
-}));
-
-await room.localParticipant.publishData(data, {
-  reliable: true
-});
-```
+Share a job description in the conversation; no special data-channel message format is required.
 
 ### Production Deployment
 
@@ -114,49 +98,43 @@ Or deploy directly to LiveKit Cloud using the provided `livekit.toml` configurat
 
 ```
 resume_agent/
-├── agent.py              # Main agent logic
-├── resume.txt            # Your resume content
+├── src/
+│   ├── agent.py          # LiveKit worker and conversation flow
+│   ├── persona.py        # Agent tools and instructions
+│   └── resume_data.py    # Structured resume facts
 ├── pyproject.toml        # Python dependencies
 ├── uv.lock              # Locked dependencies
 ├── livekit.toml         # LiveKit configuration
 ├── Dockerfile           # Container configuration
-├── .env.local           # Environment variables (create this)
+├── .env                 # Environment variables (create this)
 └── README.md            # This file
 ```
 
 ## How It Works
 
-1. **Initialization**: Agent loads resume content and initializes voice components
-2. **Connection**: Establishes WebSocket connection to LiveKit room
-3. **Session Start**: Waits for participant and starts voice session
-4. **JD Processing**: Receives job description via data channel
-5. **Interview Mode**: Responds to questions based on resume and JD
-6. **Professional Responses**: Maintains 30-45 word limit, business tone
+1. **Initialization**: Loads structured resume facts and warms voice activity detection
+2. **Connection**: Connects to the LiveKit room and starts Sarvam speech services
+3. **Conversation**: Answers resume questions or assesses a role from the conversation
+4. **Follow-Ups**: Keeps the shared JD in context instead of requesting it again
 
 ## Agent Instructions
 
 The AI follows strict rules:
-- Answers only from resume and provided JD
-- Keeps responses to 30-45 words maximum
-- Maintains professional, business-like tone
-- Responds as if in a real interview
-- Honestly states when JD doesn't match background
-- Ignores non-interview questions
+- Uses structured resume evidence for factual claims
+- Checks role skills in one batched tool call
+- Keeps responses concise and conversational
+- Does not require a name or a complete JD before helping
+- Reuses role details from earlier turns
 
 ## Configuration
 
 ### Voice Models
 
-Default configuration (in `agent.py`):
-- **STT**: `cartesia/ink-whisper` (English)
-- **LLM**: `openai/gpt-4o-mini`
-- **TTS**: `cartesia/sonic-turbo` (English)
-
-### Audio Options
-
-- Noise cancellation enabled (BVC for regular calls, BVC Telephony for SIP)
-- Preemptive generation for faster responses
-- Voice activity detection with Silero VAD
+Default configuration (in `src/agent.py`):
+- **STT**: `saaras:v3` (Sarvam)
+- **LLM**: `google/gemma-4-31b-it` (LiveKit Inference)
+- **TTS**: `bulbul:v3` (Sarvam)
+- **VAD**: Silero
 
 ## Development
 
@@ -177,12 +155,11 @@ ruff format .
 
 ## Troubleshooting
 
-**Resume not loading**
-- Ensure `resume.txt` exists in the project root
-- Check file encoding is UTF-8
+**Resume information is inaccurate**
+- Review the structured content in `src/resume_data.py`
 
 **Connection issues**
-- Verify `.env.local` contains correct LiveKit credentials
+- Verify `.env` contains the required LiveKit and Sarvam credentials
 - Check network connectivity to LiveKit server
 
 **Audio quality issues**
@@ -205,7 +182,7 @@ Full Stack Developer & AI Engineer
 ## Acknowledgments
 
 - Built with [LiveKit Agents](https://docs.livekit.io/agents)
-- Powered by OpenAI and Cartesia AI
+- Powered by LiveKit Inference and Sarvam
 
 ---
 
