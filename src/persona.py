@@ -20,16 +20,18 @@ def _find_skill(term: str) -> tuple[bool, str, str] | None:
     term_l = term.strip().lower()
     if not term_l:
         return None
+
     canonical = SKILL_ALIASES.get(term_l)
     if canonical:
-        for category, entries in SKILLS.items():
+        for entries in SKILLS.values():
             for name, line in entries:
                 if name.lower() == canonical.lower():
                     return True, name, line
         return False, term, ""  # alias pointed at something not actually on the resume
-    for category, entries in SKILLS.items():
+
+    for entries in SKILLS.values():
         for name, line in entries:
-            if name.lower() == term_l or term_l in name.lower():
+            if name.lower() == term_l:
                 return True, name, line
     return False, term, ""
 

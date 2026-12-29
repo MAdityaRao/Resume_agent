@@ -164,13 +164,12 @@ Edit the `prompt()` function in `src/persona.py` to adjust the conversation flow
 
 ## Development checks
 
-Parse the Python source for syntax errors:
+Run the unit tests and parse the Python source for syntax errors:
 
 ```bash
+uv run python -m unittest discover -s tests -v
 uv run python -m compileall -q src
 ```
-
-No automated test suite is currently included in this repository.
 
 ## Troubleshooting
 

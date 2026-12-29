@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -37,30 +38,30 @@ if not NEON_DATABASE_URL:
     )
 
 _db_pool: asyncpg.Pool | None = None
+_db_pool_lock = asyncio.Lock()
 
 
 async def get_db_pool() -> asyncpg.Pool:
     """Lazily create a single shared connection pool for the worker process."""
     global _db_pool
-    if _db_pool is None:
-        if not NEON_DATABASE_URL:
-            raise RuntimeError(
-                "NEON_DATABASE_URL is not set. Check that your .env file (in the same "
-                "directory you run `uv run` from, or a parent of it) contains a line like:\n"
-                "NEON_DATABASE_URL=postgresql://user:password@host/dbname?sslmode=require\n"
-                "Without this, asyncpg silently falls back to a local default connection "
-                '(using your OS username as the db name — the "database \'adityarao\' does '
-                'not exist" error is this exact symptom).'
+    async with _db_pool_lock:
+        if _db_pool is None:
+            if not NEON_DATABASE_URL:
+                raise RuntimeError(
+                    "NEON_DATABASE_URL is not set. Check that your .env file (in the same "
+                    "directory you run `uv run` from, or a parent of it) contains a line like:\n"
+                    "NEON_DATABASE_URL=postgresql://user:password@host/dbname?sslmode=require\n"
+                    "Transcript persistence cannot start without this setting."
+                )
+            _db_pool = await asyncpg.create_pool(
+                NEON_DATABASE_URL,
+                min_size=1,
+                max_size=5,
+                # Neon closes idle connections; keep pool resilient to that
+                max_inactive_connection_lifetime=60,
             )
-        _db_pool = await asyncpg.create_pool(
-            NEON_DATABASE_URL,
-            min_size=1,
-            max_size=5,
-            # Neon closes idle connections; keep pool resilient to that
-            max_inactive_connection_lifetime=60,
-        )
-        logger.info("Neon DB pool created")
-    return _db_pool
+            logger.info("Neon DB pool created")
+        return _db_pool
 
 
 class TranscriptLog(BaseModel):
@@ -107,18 +108,26 @@ async def save_transcript(log: TranscriptLog) -> None:
 
 
 def extract_conversation_turns(raw_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """session.history.to_dict()["items"] includes agent_handoff markers and
-    agent_config_update entries (which dump the full system prompt). We only
-    want the actual user/assistant messages in the stored transcript."""
+    """Keep only non-empty text turns from visitors and the assistant."""
     turns = []
     for item in raw_items:
         if item.get("type") != "message":
             continue
+        role = item.get("role")
+        if role not in {"user", "assistant"}:
+            continue
         content = item.get("content")
-        text = " ".join(content) if isinstance(content, list) else content
+        if isinstance(content, list):
+            text = " ".join(part for part in content if isinstance(part, str))
+        elif isinstance(content, str):
+            text = content
+        else:
+            continue
+        if not text.strip():
+            continue
         turns.append(
             {
-                "role": item.get("role"),
+                "role": role,
                 "content": text,
                 "interrupted": item.get("interrupted", False),
             }
@@ -237,16 +246,16 @@ async def entrypoint(ctx: JobContext) -> None:
         captured_name["value"] = name
 
     async def write_transcript():
-        raw_items = session.history.to_dict()["items"]
-        conversation = extract_conversation_turns(raw_items)
         try:
+            raw_items = session.history.to_dict()["items"]
+            conversation = extract_conversation_turns(raw_items)
             log = TranscriptLog(
                 session_id=session_id,
                 visitor_name=captured_name["value"],
                 conversation=conversation,
             )
         except Exception:
-            logger.exception(f"Transcript failed validation for session {session_id}")
+            logger.exception(f"Transcript preparation failed for session {session_id}")
             return
         await save_transcript(log)
 
