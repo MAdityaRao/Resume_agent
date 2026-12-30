@@ -16,14 +16,14 @@ CONTACT = {
 # "what does he do" questions. This is spoken directly by the get_about
 # tool (see persona.py) — never paraphrased by the LLM.
 ABOUT_FIXED_REPLY = (
-    "Aditya's a second-year B.Sc Data Analytics student who's already shipping "
+    "Aditya's a third-year B.Sc Data Analytics student who's already shipping "
     "production AI systems — LLM-powered voice agents handling live inbound calls, "
     "plus automated data pipelines on AWS. He works across the full stack: audio "
     "pipelines, LLM reasoning, database design, and cloud deployment."
 )
 
 SUMMARY = (
-    "Second-year B.Sc Data Analytics student with real production experience "
+    "Third-year B.Sc Data Analytics student with real production experience "
     "building AI systems — from LLM-powered voice agents handling live inbound "
     "calls to automated data pipelines integrated with cloud infrastructure. "
     "Comfortable working across the full stack: audio pipelines (STT/TTS), LLM "

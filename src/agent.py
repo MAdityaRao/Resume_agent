@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import uuid
 from typing import Any, Callable
 
@@ -15,6 +16,7 @@ from livekit.agents import (
     Agent,
     AgentSession,
     RunContext,
+    StopResponse,
     TurnHandlingOptions,
     function_tool,
     inference,
@@ -27,7 +29,7 @@ load_dotenv()
 logger = logging.getLogger("resume-agent")
 logger.setLevel(logging.INFO)
 LLM_MODEL = "openai/gpt-5.4-mini"
-LLM_OPTIONS = {"reasoning_effort": "low", "max_completion_tokens": 256}
+LLM_OPTIONS = {"reasoning_effort": "none", "max_completion_tokens": 256}
 
 # postgresql://user:password@host/dbname?sslmode=require
 NEON_DATABASE_URL = os.getenv("NEON_DATABASE_URL")
@@ -135,6 +137,30 @@ def extract_conversation_turns(raw_items: list[dict[str, Any]]) -> list[dict[str
     return turns
 
 
+# Words that can be a whole reply but are not a name.
+NOT_NAMES = {
+    "no", "none", "nothing", "why", "what", "who", "how", "hi", "hello", "hey", "yes",
+    "yeah", "okay", "ok", "sure", "thanks", "sorry", "skip", "continue", "stop",
+    "projects", "experience", "skills", "about", "aditya",
+}
+
+
+def bare_name(text: str) -> str | None:
+    """Return the name if the message is only a name, such as "Likhit." or
+    "My name is Likhit". Anything longer is left to the LLM."""
+    match = re.fullmatch(
+        r"\s*(?:(?:my name is|call me)\s+([a-z]+(?:\s+[a-z]+)?)|([a-z]+))[\s.!]*",
+        text,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    name = match.group(1) or match.group(2)
+    if any(word.lower() in NOT_NAMES for word in name.split()):
+        return None
+    return name.title()
+
+
 class ResumeAgent(Agent):
     """Single agent for the whole conversation: records a visitor's
     name, judges JDs, and answers identity questions. No handoff — a
@@ -165,12 +191,33 @@ class ResumeAgent(Agent):
         # said anything.
         pass
 
+    async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
+        # A reply that is only a name needs no LLM: record it and answer at once.
+        if self._name_captured:
+            return
+        name = bare_name(new_message.text_content or "")
+        if name is None:
+            return
+        self._on_name_captured(name)
+        self._name_captured = True
+        # StopResponse drops the message from history, so add it for the transcript.
+        self.session.history.insert(new_message)
+        chat_ctx = self.chat_ctx.copy()
+        chat_ctx.insert(new_message)
+        await self.update_chat_ctx(chat_ctx)
+        self.session.say(f"Thanks, {name}. What would you like to know about Aditya or a role?")
+        raise StopResponse()
+
     @function_tool
-    async def record_name(self, context: RunContext, name: str) -> str | None:
+    async def record_name(
+        self, context: RunContext, name: str, has_request: bool
+    ) -> str | None:
         """Record the visitor's name before handling their resume request.
 
         Args:
             name: The visitor's full name, as they gave it (e.g. "Rahul Rao").
+            has_request: True only if the same message also asks a question or
+                shares a role, not if it just gives the name.
         """
         if self._name_captured:
             return None
@@ -194,10 +241,16 @@ class ResumeAgent(Agent):
         clean_name = candidate
         self._on_name_captured(clean_name)
         self._name_captured = True
+        if not has_request:
+            # Speak a fixed line and skip the second LLM call.
+            context.session.say(
+                f"Thanks, {clean_name}. What would you like to know about Aditya or a role?"
+            )
+            raise StopResponse()
+
         return (
-            f"The visitor's name is {clean_name}. Thank them once. If their message "
-            "also includes a resume question or role, answer it now; otherwise ask "
-            "what they would like to know about Aditya or a role."
+            f"The visitor's name is {clean_name}. Thank them once, then answer "
+            "their question or role."
         )
 
 
@@ -222,7 +275,7 @@ async def entrypoint(ctx: JobContext) -> None:
     session_id = uuid.uuid4()
 
     session = AgentSession(
-        stt=sarvam.STT(model="saaras:v3"),
+        stt=sarvam.STT(model="saaras:v4", language="en-IN"),
         llm=inference.LLM(model=LLM_MODEL, extra_kwargs=LLM_OPTIONS),
         tts=sarvam.TTS(
             api_key=os.getenv("SARVAM_API_KEY"),
@@ -232,12 +285,14 @@ async def entrypoint(ctx: JobContext) -> None:
         vad=ctx.proc.userdata["vad"],
         turn_handling=TurnHandlingOptions(
             endpointing={
-                # Allow time for delayed Sarvam transcripts and natural pauses.
+                # max_delay applies when the turn detector is unsure (short replies).
                 "mode": "dynamic",
-                "min_delay": 1.2,
-                "max_delay": 4.0,
+                "min_delay": 0.5,
+                "max_delay": 2.0,
                 "alpha": 0.7,
             },
+            # start speech synthesis before the turn is confirmed
+            preemptive_generation={"preemptive_tts": True},
         ),
     )
 
